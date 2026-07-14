@@ -21,7 +21,6 @@ import (
 	nostrEventstore "fiatjaf.com/nostr/eventstore"
 	"fiatjaf.com/nostr/khatru"
 	"fiatjaf.com/nostr/nip11"
-	"fiatjaf.com/nostr/nip45/hyperloglog"
 	"github.com/fiatjaf/eventstore"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip77"
@@ -311,24 +310,11 @@ func main() {
 		return store.DeleteEvent(ctx, &nostr.Event{ID: id.Hex()})
 	}
 
-	relay.Count = func(ctx context.Context, filter nostr2.Filter) (uint32, error) {
-		count, err := store.CountEvents(ctx, toGoFilter(filter))
-		if err != nil {
-			return 0, err
-		}
-		if count <= 0 {
-			return 0, nil
-		}
-		const maxUint32 = int64(^uint32(0))
-		if count > maxUint32 {
-			return ^uint32(0), nil
-		}
-		return uint32(count), nil
-	}
-
-	relay.CountHLL = func(ctx context.Context, filter nostr2.Filter, offset int) (uint32, *hyperloglog.HyperLogLog, error) {
-		return store.CountEventsHLL(ctx, toGoFilter(filter), offset)
-	}
+	// NIP-45 COUNT is intentionally unsupported. LMDB COUNT scans are unbounded
+	// and can pin readers while saturating every CPU core. Leaving both handlers
+	// nil makes khatru reject COUNT without touching storage.
+	relay.Count = nil
+	relay.CountHLL = nil
 
 	relay.OnConnect = func(ctx context.Context) {
 		statsTracker.RecordConnection()
