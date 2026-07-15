@@ -3,12 +3,12 @@ package storage
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/fiatjaf/eventstore/lmdb"
-	"github.com/nbd-wtf/go-nostr"
 )
 
 type DailyStorageStats struct {
@@ -52,15 +52,72 @@ func (s *Storage) GetEventTableSize(ctx context.Context) (int64, error) {
 	return 0, fmt.Errorf("unsupported storage backend for size")
 }
 
-// GetTotalEventCount returns the total number of events in the event table
-func (s *Storage) GetTotalEventCount(ctx context.Context) (int64, error) {
-	if counter, ok := s.db.(interface {
-		CountEvents(context.Context, nostr.Filter) (int64, error)
-	}); ok {
-		return counter.CountEvents(ctx, nostr.Filter{})
+// InitializeApproximateEventCount seeds the lightweight counter from the last
+// persisted cache value. It deliberately never scans LMDB: dashboard
+// analytics are allowed to be approximate, relay availability is not.
+func (s *Storage) InitializeApproximateEventCount(ctx context.Context) {
+	count := s.GetCachedTotalEventCount(ctx)
+	if count == 0 {
+		if latest, err := s.GetLatestStorageSnapshot(ctx); err == nil && latest != nil {
+			count = latest.EventCount
+		}
+	}
+	s.approxEventCount.Store(count)
+	log.Printf("Storage tracking: approximate event counter seeded at %d", count)
+}
+
+// GetTotalEventCount returns the best-effort in-process event counter. It
+// must remain constant time; do not add an LMDB CountEvents fallback here.
+func (s *Storage) GetTotalEventCount(context.Context) (int64, error) {
+	return s.approxEventCount.Load(), nil
+}
+
+// PersistApproximateEventCount saves the lightweight counter for the next
+// process start. A stale value after an unclean shutdown is acceptable for
+// analytics and is vastly safer than scanning the live event database.
+func (s *Storage) PersistApproximateEventCount(ctx context.Context) error {
+	dbConn := s.getDBConn()
+	if dbConn == nil {
+		return fmt.Errorf("analytics database not available")
 	}
 
-	return 0, fmt.Errorf("unsupported storage backend for count")
+	_, err := dbConn.ExecContext(ctx, s.rebind(`
+		INSERT INTO cached_total_count (id, total_events, updated_at)
+		VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			total_events = excluded.total_events,
+			updated_at = excluded.updated_at
+	`), s.approxEventCount.Load(), time.Now().Unix())
+	return err
+}
+
+// StartApproximateEventCountPersistence periodically checkpoints the
+// best-effort counter without adding any work to the event write hot path.
+func (s *Storage) StartApproximateEventCountPersistence(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		defer func() {
+			if err := s.PersistApproximateEventCount(context.Background()); err != nil {
+				log.Printf("Storage tracking: final approximate count checkpoint failed: %v", err)
+			}
+		}()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.PersistApproximateEventCount(ctx); err != nil {
+					log.Printf("Storage tracking: approximate count checkpoint failed: %v", err)
+				}
+			}
+		}
+	}()
 }
 
 // RecordDailyStorageSnapshot records a daily snapshot of storage stats

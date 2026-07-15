@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/fiatjaf/eventstore"
@@ -17,9 +18,10 @@ import (
 )
 
 type Storage struct {
-	db             eventstore.Store
-	archiveEnabled bool
-	analyticsDB    *sqlx.DB // Local analytics database (SQLite)
+	db               eventstore.Store
+	archiveEnabled   bool
+	analyticsDB      *sqlx.DB // Local analytics database (SQLite)
+	approxEventCount atomic.Int64
 }
 
 func New(path string, archiveEnabled bool) (*Storage, error) {
@@ -79,6 +81,7 @@ func (s *Storage) SaveEvent(ctx context.Context, evt *nostr.Event) error {
 	if err != nil {
 		return err
 	}
+	s.approxEventCount.Add(1)
 
 	return nil
 }
@@ -134,7 +137,20 @@ func (s *Storage) QueryEvents(ctx context.Context, filter nostr.Filter) ([]*nost
 }
 
 func (s *Storage) DeleteEvent(ctx context.Context, evt *nostr.Event) error {
-	return s.db.DeleteEvent(ctx, evt)
+	if err := s.db.DeleteEvent(ctx, evt); err != nil {
+		return err
+	}
+
+	// This is intentionally best-effort analytics. Never let deletes push an
+	// unknown (zero-seeded) counter below zero.
+	for {
+		current := s.approxEventCount.Load()
+		if current == 0 || s.approxEventCount.CompareAndSwap(current, current-1) {
+			break
+		}
+	}
+
+	return nil
 }
 
 func (s *Storage) CountEventsByKind(ctx context.Context, kind int) (int64, error) {
