@@ -97,6 +97,7 @@ func main() {
 	if err := store.InitCacheSchema(); err != nil {
 		log.Fatalf("Failed to initialize cache schema: %v", err)
 	}
+	store.InitializeApproximateEventCount(context.Background())
 
 	statsTracker := stats.New(store)
 	analyticsTracker := analytics.NewTracker(store)
@@ -354,6 +355,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	store.StartApproximateEventCountPersistence(ctx, time.Minute)
 
 	analyticsTracker.Start(ctx)
 
@@ -506,6 +508,7 @@ func runAnalyticsWorker() {
 	if err := store.InitStorageStatsSchema(); err != nil {
 		log.Fatalf("Failed to initialize storage stats schema: %v", err)
 	}
+	store.InitializeApproximateEventCount(context.Background())
 
 	clusterDetector := analytics.NewClusterDetector(store)
 	trustAnalyzer := analytics.NewTrustAnalyzer(store, clusterDetector, cfg.Limits.MinTrustedFollowers)
