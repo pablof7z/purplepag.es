@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 )
 
@@ -12,12 +11,6 @@ type PubkeyStats struct {
 	TotalRequests int64
 	LastRequest   time.Time
 	ByKind        map[int]int64
-}
-
-type CooccurrencePair struct {
-	PubkeyA string
-	PubkeyB string
-	Count   int64
 }
 
 type BotCluster struct {
@@ -82,13 +75,6 @@ func (s *Storage) InitAnalyticsSchema() error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_req_kind_count ON req_analytics_by_kind(request_count DESC);
 	CREATE INDEX IF NOT EXISTS idx_req_kind_pubkey ON req_analytics_by_kind(pubkey);
-
-	CREATE TABLE IF NOT EXISTS req_cooccurrence (
-		pair_key TEXT PRIMARY KEY,
-		count INTEGER NOT NULL DEFAULT 0,
-		last_seen INTEGER NOT NULL
-	);
-	CREATE INDEX IF NOT EXISTS idx_cooccur_count ON req_cooccurrence(count DESC);
 
 	` + botClustersTable + `
 
@@ -193,7 +179,6 @@ func (s *Storage) FlushREQAnalytics(
 	ctx context.Context,
 	pubkeyRequests map[string]int64,
 	pubkeyByKind map[string]map[int]int64,
-	cooccurrence map[string]int64,
 ) error {
 	dbConn := s.getDBConn()
 	if dbConn == nil {
@@ -232,19 +217,6 @@ func (s *Storage) FlushREQAnalytics(
 			if err != nil {
 				return err
 			}
-		}
-	}
-
-	for pairKey, count := range cooccurrence {
-		_, err := tx.ExecContext(ctx, s.rebind(`
-			INSERT INTO req_cooccurrence (pair_key, count, last_seen)
-			VALUES (?, ?, ?)
-			ON CONFLICT(pair_key) DO UPDATE SET
-				count = req_cooccurrence.count + excluded.count,
-				last_seen = excluded.last_seen
-		`), pairKey, count, now)
-		if err != nil {
-			return err
 		}
 	}
 
@@ -316,42 +288,6 @@ func (s *Storage) GetTopRequestedPubkeys(ctx context.Context, limit int) ([]Pubk
 		rows.Scan(&stats.Pubkey, &stats.TotalRequests, &lastRequest)
 		stats.LastRequest = time.Unix(lastRequest, 0)
 		results = append(results, stats)
-	}
-
-	return results, rows.Err()
-}
-
-func (s *Storage) GetTopCooccurrences(ctx context.Context, limit int) ([]CooccurrencePair, error) {
-	dbConn := s.getDBConn()
-	if dbConn == nil {
-		return nil, nil
-	}
-
-	rows, err := dbConn.QueryContext(ctx, s.rebind(`
-		SELECT pair_key, count
-		FROM req_cooccurrence
-		ORDER BY count DESC
-		LIMIT ?
-	`), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var results []CooccurrencePair
-	for rows.Next() {
-		var pairKey string
-		var count int64
-		rows.Scan(&pairKey, &count)
-
-		parts := strings.SplitN(pairKey, ":", 2)
-		if len(parts) == 2 {
-			results = append(results, CooccurrencePair{
-				PubkeyA: parts[0],
-				PubkeyB: parts[1],
-				Count:   count,
-			})
-		}
 	}
 
 	return results, rows.Err()

@@ -35,14 +35,6 @@ type PubkeyDisplay struct {
 	IsInCluster   bool
 }
 
-type CooccurrenceDisplay struct {
-	PubkeyA      string
-	PubkeyB      string
-	ShortPubkeyA string
-	ShortPubkeyB string
-	Count        int64
-}
-
 type ClusterDisplay struct {
 	ID              int64
 	Size            int
@@ -64,7 +56,6 @@ type AnalyticsPageData struct {
 	SearchPubkey   string
 	SearchResult   *PubkeyDisplay
 	TopRequested   []PubkeyDisplay
-	TopCooccurring []CooccurrenceDisplay
 	BotClusters    []ClusterDisplay
 	SpamCandidates []SpamDisplay
 	TrustedCount   int
@@ -116,17 +107,6 @@ func (h *AnalyticsHandler) HandleAnalytics() http.HandlerFunc {
 				LastRequest:   formatTimeAgo(time.Since(s.LastRequest)),
 				IsTrusted:     h.trustAnalyzer.IsTrusted(s.Pubkey),
 				IsInCluster:   inCluster,
-			})
-		}
-
-		topCooccur, _ := h.tracker.GetTopCooccurring(ctx, 50)
-		for _, c := range topCooccur {
-			data.TopCooccurring = append(data.TopCooccurring, CooccurrenceDisplay{
-				PubkeyA:      c.PubkeyA,
-				PubkeyB:      c.PubkeyB,
-				ShortPubkeyA: shortPubkey(c.PubkeyA),
-				ShortPubkeyB: shortPubkey(c.PubkeyB),
-				Count:        c.Count,
 			})
 		}
 
@@ -632,136 +612,6 @@ var analyticsTemplate = `<!DOCTYPE html>
         </div>
         {{end}}
 
-        {{if .TopCooccurring}}
-        <div class="section">
-            <h2>Pubkey Co-occurrence Graph</h2>
-            <p style="color: #8b949e; margin-bottom: 0.75rem; font-size: 0.75rem;">
-                Nodes represent pubkeys, edges show co-occurrence frequency. Drag to reposition, scroll to zoom.
-            </p>
-            <div id="graph-container" style="width: 100%; height: 600px; background: #0d1117; border-radius: 6px; overflow: hidden;"></div>
-        </div>
-        <script src="https://d3js.org/d3.v7.min.js"></script>
-        <script>
-        (function() {
-            const cooccurrences = [
-                {{range .TopCooccurring}}
-                {a: "{{.ShortPubkeyA}}", aFull: "{{.PubkeyA}}", b: "{{.ShortPubkeyB}}", bFull: "{{.PubkeyB}}", count: {{.Count}}},
-                {{end}}
-            ];
-
-            const nodeMap = new Map();
-            const links = [];
-
-            cooccurrences.forEach(c => {
-                if (!nodeMap.has(c.a)) {
-                    nodeMap.set(c.a, {id: c.a, full: c.aFull, weight: 0});
-                }
-                if (!nodeMap.has(c.b)) {
-                    nodeMap.set(c.b, {id: c.b, full: c.bFull, weight: 0});
-                }
-                nodeMap.get(c.a).weight += c.count;
-                nodeMap.get(c.b).weight += c.count;
-                links.push({source: c.a, target: c.b, value: c.count});
-            });
-
-            const nodes = Array.from(nodeMap.values());
-            const maxWeight = Math.max(...nodes.map(n => n.weight));
-            const maxLink = Math.max(...links.map(l => l.value));
-
-            const container = document.getElementById('graph-container');
-            const width = container.clientWidth;
-            const height = 600;
-
-            const svg = d3.select('#graph-container')
-                .append('svg')
-                .attr('width', width)
-                .attr('height', height);
-
-            const g = svg.append('g');
-
-            const zoom = d3.zoom()
-                .scaleExtent([0.2, 4])
-                .on('zoom', (event) => g.attr('transform', event.transform));
-
-            svg.call(zoom);
-
-            const simulation = d3.forceSimulation(nodes)
-                .force('link', d3.forceLink(links).id(d => d.id).distance(d => 100 - (d.value / maxLink) * 50).strength(d => 0.3 + (d.value / maxLink) * 0.7))
-                .force('charge', d3.forceManyBody().strength(-200))
-                .force('center', d3.forceCenter(width / 2, height / 2))
-                .force('collision', d3.forceCollide().radius(d => 10 + (d.weight / maxWeight) * 20));
-
-            const link = g.append('g')
-                .selectAll('line')
-                .data(links)
-                .join('line')
-                .attr('stroke', '#58a6ff')
-                .attr('stroke-opacity', d => 0.2 + (d.value / maxLink) * 0.6)
-                .attr('stroke-width', d => 1 + (d.value / maxLink) * 4);
-
-            const node = g.append('g')
-                .selectAll('g')
-                .data(nodes)
-                .join('g')
-                .call(d3.drag()
-                    .on('start', (event, d) => {
-                        if (!event.active) simulation.alphaTarget(0.3).restart();
-                        d.fx = d.x; d.fy = d.y;
-                    })
-                    .on('drag', (event, d) => { d.fx = event.x; d.fy = event.y; })
-                    .on('end', (event, d) => {
-                        if (!event.active) simulation.alphaTarget(0);
-                        d.fx = null; d.fy = null;
-                    }));
-
-            node.append('circle')
-                .attr('r', d => 6 + (d.weight / maxWeight) * 14)
-                .attr('fill', d => {
-                    const t = d.weight / maxWeight;
-                    return d3.interpolateRgb('#388bfd', '#58a6ff')(t);
-                })
-                .attr('stroke', '#0d1117')
-                .attr('stroke-width', 2);
-
-            node.append('text')
-                .text(d => d.id.substring(0, 8))
-                .attr('x', 0)
-                .attr('y', d => -(10 + (d.weight / maxWeight) * 14))
-                .attr('text-anchor', 'middle')
-                .attr('fill', '#8b949e')
-                .attr('font-size', '10px')
-                .attr('font-family', 'monospace')
-                .style('pointer-events', 'none');
-
-            const tooltip = d3.select('#graph-container')
-                .append('div')
-                .style('position', 'absolute')
-                .style('background', '#161b22')
-                .style('border', '1px solid #30363d')
-                .style('border-radius', '6px')
-                .style('padding', '8px 12px')
-                .style('font-size', '11px')
-                .style('font-family', 'monospace')
-                .style('color', '#c9d1d9')
-                .style('pointer-events', 'none')
-                .style('opacity', 0)
-                .style('z-index', 100);
-
-            node.on('mouseover', (event, d) => {
-                tooltip.html(d.full + '<br><span style="color:#58a6ff">Weight: ' + d.weight.toLocaleString() + '</span>')
-                    .style('left', (event.offsetX + 10) + 'px')
-                    .style('top', (event.offsetY - 10) + 'px')
-                    .style('opacity', 1);
-            }).on('mouseout', () => tooltip.style('opacity', 0));
-
-            simulation.on('tick', () => {
-                link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
-                    .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
-                node.attr('transform', d => 'translate(' + d.x + ',' + d.y + ')');
-            });
-        })();
-        </script>
-        {{end}}
     </div>
 </body>
 </html>`

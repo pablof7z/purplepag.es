@@ -19,7 +19,7 @@ A specialized Nostr relay built with [khatru](https://khatru.nostr.technology/) 
 - **Profile Hydration**: Automatically fetches missing profiles for popular users (configurable follower threshold)
 
 - **REQ Analytics & Spam Detection**:
-  - Tracks pubkey request popularity and co-occurrence patterns
+  - Tracks pubkey request popularity
   - Detects bot clusters via follow graph analysis (Tarjan's SCC algorithm)
   - Trust propagation from largest connected component
   - Manual spam purging with confirmation

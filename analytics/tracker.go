@@ -20,7 +20,6 @@ type Tracker struct {
 	storage        *storage.Storage
 	pubkeyRequests map[string]int64
 	pubkeyByKind   map[string]map[int]int64
-	cooccurrence   map[string]int64
 	reqChan        chan REQEvent
 	stopChan       chan struct{}
 	flushInterval  time.Duration
@@ -31,7 +30,6 @@ func NewTracker(store *storage.Storage) *Tracker {
 		storage:        store,
 		pubkeyRequests: make(map[string]int64),
 		pubkeyByKind:   make(map[string]map[int]int64),
-		cooccurrence:   make(map[string]int64),
 		reqChan:        make(chan REQEvent, 10000),
 		stopChan:       make(chan struct{}),
 		flushInterval:  30 * time.Second,
@@ -87,28 +85,6 @@ func (t *Tracker) processEvent(evt REQEvent) {
 			}
 		}
 	}
-
-	// Track co-occurrences, but limit to first 20 authors to avoid O(n²) explosion
-	maxPairAuthors := 20
-	authorsForPairs := evt.Authors
-	if len(authorsForPairs) > maxPairAuthors {
-		authorsForPairs = authorsForPairs[:maxPairAuthors]
-	}
-	if len(authorsForPairs) >= 2 {
-		for i := 0; i < len(authorsForPairs); i++ {
-			for j := i + 1; j < len(authorsForPairs); j++ {
-				key := makePairKey(authorsForPairs[i], authorsForPairs[j])
-				t.cooccurrence[key]++
-			}
-		}
-	}
-}
-
-func makePairKey(a, b string) string {
-	if a > b {
-		a, b = b, a
-	}
-	return a + ":" + b
 }
 
 func (t *Tracker) flushLoop(ctx context.Context) {
@@ -133,18 +109,16 @@ func (t *Tracker) flush(ctx context.Context) {
 	t.mu.Lock()
 	pubkeyRequests := t.pubkeyRequests
 	pubkeyByKind := t.pubkeyByKind
-	cooccurrence := t.cooccurrence
 
 	t.pubkeyRequests = make(map[string]int64)
 	t.pubkeyByKind = make(map[string]map[int]int64)
-	t.cooccurrence = make(map[string]int64)
 	t.mu.Unlock()
 
-	if len(pubkeyRequests) == 0 && len(cooccurrence) == 0 {
+	if len(pubkeyRequests) == 0 {
 		return
 	}
 
-	err := t.storage.FlushREQAnalytics(ctx, pubkeyRequests, pubkeyByKind, cooccurrence)
+	err := t.storage.FlushREQAnalytics(ctx, pubkeyRequests, pubkeyByKind)
 	if err != nil {
 		log.Printf("analytics: failed to flush REQ stats: %v", err)
 	}
@@ -156,8 +130,4 @@ func (t *Tracker) GetPubkeyStats(ctx context.Context, pubkey string) (*storage.P
 
 func (t *Tracker) GetTopRequested(ctx context.Context, limit int) ([]storage.PubkeyStats, error) {
 	return t.storage.GetTopRequestedPubkeys(ctx, limit)
-}
-
-func (t *Tracker) GetTopCooccurring(ctx context.Context, limit int) ([]storage.CooccurrencePair, error) {
-	return t.storage.GetTopCooccurrences(ctx, limit)
 }
